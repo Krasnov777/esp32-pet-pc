@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install PET-PC</title>
+<meta name="description" content="Install the PET-PC firmware on an ESP32-C6 or ESP32-S3 from your browser.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+:root{--fg:#3dff72;--dim:#7fc796;--bg:#040704;--panel:#08110a;--line:#1d4a29}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+main{max-width:680px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:22px;letter-spacing:.1em;margin:0}
+h2{font-size:16px;letter-spacing:.08em;margin:34px 0 8px}
+p,li{color:var(--dim)} b,code,a{color:var(--fg)}
+.box{border:1px solid var(--line);background:var(--panel);padding:18px;margin:22px 0}
+button{font:inherit;font-weight:bold;text-transform:uppercase;letter-spacing:.06em;cursor:pointer;
+ background:var(--fg);color:var(--bg);border:2px solid var(--fg);padding:12px 22px}
+button:hover,button:focus-visible{background:var(--bg);color:var(--fg)}
+.warn{color:var(--fg);border-left:4px solid var(--fg);padding-left:12px;margin:0}
+ol,ul{padding-left:1.4em} li{margin:6px 0}
+</style></head>
+<body><main>
+<h1>*** PET-PC ***</h1>
+<p>Install the firmware on your ESP32-C6 or ESP32-S3 from this page. The chip is detected for you. Version <b id="ver">...</b></p>
+
+<div class="box">
+ <esp-web-install-button manifest="manifest.json">
+  <button slot="activate">Install PET-PC</button>
+  <p class="warn" slot="unsupported">This browser cannot reach USB serial ports. Open this page in
+  Chrome or Edge on a Windows, Mac or Linux computer.</p>
+  <p class="warn" slot="not-allowed">The installer only works over HTTPS.</p>
+ </esp-web-install-button>
+</div>
+
+<h2>1. INSTALL</h2>
+<ol>
+ <li>Connect the board with a USB-C <b>data</b> cable. Some cables only charge.</li>
+ <li>Press <b>Install PET-PC</b> and choose the port. It is usually called <b>USB JTAG/serial debug unit</b>.</li>
+ <li>New board: tick <b>Erase device</b>. Reinstalling: leave it unticked to keep your settings.</li>
+ <li>Leave the cable in until it says the installation is complete.</li>
+</ol>
+
+<h2>2. CONNECT IT TO YOUR WIFI</h2>
+<ol>
+ <li>The PET-PC screen shows a hotspot name, an address and a password.
+  If it does not, press <b>RST</b> on the board.</li>
+ <li>On your phone or computer, join that <b>PET-PC-xxxx</b> hotspot. If it warns that there is no
+  internet, stay connected.</li>
+ <li>Open <b>http://192.168.4.1</b> and log in with the user and password from the screen.</li>
+ <li>On the <b>Network</b> tab, enter your WiFi name and password and press <b>Save</b>. You can set your own
+  login password there too. PET-PC only uses 2.4 GHz WiFi.</li>
+ <li>Go back to your own WiFi and open <b>http://pet-pc.local</b>.</li>
+</ol>
+<p>Later updates do not need the cable: download the file for your chip and pick it under
+<b>System &rarr; Firmware update</b> on that page.</p>
+<ul id="files"></ul>
+
+<h2>IF IT DOES NOT WORK</h2>
+<ul>
+ <li><b>No port in the list:</b> hold <b>BOOT</b>, tap <b>RST</b>, release <b>BOOT</b>, then try again.
+  Also try another cable or USB port.</li>
+ <li><b>Port is busy:</b> close other programs that use it, such as the Arduino IDE.</li>
+ <li><b>Linux, permission denied:</b> add your user to the <code>dialout</code> group (<code>uucp</code> on
+  Arch), then log in again.</li>
+ <li><b>No screen connected yet:</b> after installing, open <b>Logs &amp; Console</b> and press <b>Reset
+  Device</b>. The hotspot name and the login are in the log.</li>
+ <li><b>Forgot the password:</b> install again with <b>Erase device</b> ticked. This also clears the settings.</li>
+</ul>
+</main>
+<script>
+fetch('manifest.json',{cache:'no-store'}).then(r=>r.json()).then(m=>{
+ document.getElementById('ver').textContent=m.version;
+ for(const b of m.builds){   // the app is the part at 0x10000
+  const p=b.parts.find(p=>p.offset===0x10000).path, a=document.createElement('a'), li=document.createElement('li');
+  a.href=p;a.download='';a.textContent=p.split('/').pop();li.append(b.chipFamily+': ',a);document.getElementById('files').append(li)}
+})
+ .catch(()=>document.getElementById('ver').textContent='unknown');
+</script>
+</body></html>
