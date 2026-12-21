@@ -59,7 +59,7 @@ h2::before{content:"■ "}
 .f.bad{border-left-color:var(--fg);border-left-style:double;border-left-width:4px}
 label{display:block;margin-bottom:3px}
 label.chk{display:flex;gap:8px;align-items:baseline;cursor:pointer}
-input[type=text],input[type=number],input[type=password],select{width:100%;background:var(--bg);color:var(--fg);
+input[type=text],input[type=number],input[type=password],input[type=file],select{width:100%;background:var(--bg);color:var(--fg);
  border:1px solid var(--dim);border-radius:0;padding:7px 8px;outline:none}
 input:focus,select:focus{border-color:var(--fg);box-shadow:0 0 6px var(--glow)}
 input[type=checkbox]{accent-color:var(--fg);width:16px;height:16px;margin:0}
@@ -83,6 +83,10 @@ input::placeholder{color:var(--dim);opacity:.7}
 .key b{font-size:22px;line-height:1}
 .key small{font-size:10px;line-height:1.2;text-transform:none;max-width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .center{text-align:center}
+progress{display:block;width:100%;height:16px;margin:10px 0 0;appearance:none;-webkit-appearance:none;border:1px solid var(--dim);background:var(--bg)}
+progress::-webkit-progress-bar{background:var(--bg)}
+progress::-webkit-progress-value{background:var(--fg)}
+progress::-moz-progress-bar{background:var(--fg)}
 #keyres{min-height:1.5em;text-align:center;color:var(--dim)}
 table{border-collapse:collapse;width:100%}
 td{padding:3px 8px 3px 0;vertical-align:top}
@@ -147,6 +151,16 @@ a{color:var(--fg)}
  experimenting. REST API: <code>GET /api/state</code>, <code>POST /api/settings</code> (a JSON patch in the same shape),
  <code>POST /api/key?key=left|center|right&amp;hold=0|1</code>, <code>GET /shot.bmp</code>.
  Documentation: <a href="https://github.com/Krasnov777/esp32-pet-pc" target="_blank" rel="noopener">github.com/Krasnov777/esp32-pet-pc</a>.</p>
+ <h2>Firmware update</h2>
+ <div class="card">
+  <label for="fwfile">Firmware file</label>
+  <input type="file" id="fwfile" accept=".bin">
+  <p class="help" id="fwinfo" role="status">Pick <b>firmware.bin</b> from the build (not firmware.factory.bin), or the file for your chip from the installer page.</p>
+  <progress id="fwbar" class="hide" max="100" value="0" aria-label="Upload progress"></progress>
+  <p><button id="fwgo" disabled>Install update</button></p>
+  <p class="help">Settings are kept. The new firmware only takes over once it has arrived complete, so a broken
+  upload changes nothing. It can take a few minutes on weak WiFi, and the keys do not respond meanwhile.</p>
+ </div>
 </section>
 </main>
 <div class="bar">
@@ -323,6 +337,12 @@ function build(){
  field('display','display.two_colour',{kind:'check',label:'Two-colour panel (yellow top band)',
   help:'For the yellow/blue 0.96" OLEDs: the top 16 pixel rows are yellow, the rest blue, with a gap between them. '+
    'The screens are rearranged so nothing is cut in half by that gap.'});
+ field('display','display.low_glow',{kind:'check',label:'Low-glow drive',
+  help:'Lowers the panel\'s pre-charge and VCOMH levels, so the brightness settings go much darker. '+
+   'Not every panel takes it cleanly: if you see streaks, uneven rows or flicker, turn it off again.'});
+ field('display','display.high_refresh',{kind:'check',label:'High refresh rate',
+  help:'Runs the panel\'s scan at about 130 Hz instead of about 90 Hz, for less flicker in the corner of your eye and on camera. '+
+   'Does not change the brightness.'});
 
  // HOME ASSISTANT
  h2('ha','Connection');
@@ -380,12 +400,17 @@ function build(){
 
  // NETWORK
  field('net','wifi.ssid',{kind:'text',label:'WiFi network (SSID)',req:true,
-  help:'2.4 GHz only — the ESP32-C6 does not do 5 GHz. Changing it restarts PET-PC to join the new network.'});
+  help:'2.4 GHz only — PET-PC does not do 5 GHz. Changing it restarts PET-PC to join the new network.'});
  field('net','wifi.pass',{kind:'pass',label:'WiFi password',ph:'(saved — leave blank to keep it)',
   help:'Stored on PET-PC and never shown again.'});
  field('net','wifi.hostname',{kind:'text',label:'Device name',req:true,pat:/^[a-z0-9-]{1,23}$/i,
   patMsg:'LETTERS, DIGITS AND - ONLY (23 AT MOST)',
   help:'PET-PC answers at <code>http://&lt;name&gt;.local/</code>. Takes effect after a restart.'});
+ h2('net','Login');
+ const pw=field('net','access.pass',{kind:'pass',label:'New password for this page',ph:'(leave blank to keep the current one)',
+  help:'For this page and for OTA uploads; the user name stays <b id="acuser"></b>. <span id="acgen"></span>'+
+   'If you forget it, reinstall over USB with “erase device”.'});
+ pw.check=function(){const n=new TextEncoder().encode(this.get()).length;return n<8?'AT LEAST 8 CHARACTERS':n>64?'64 CHARACTERS AT MOST':''};
 }
 
 // ── load / fill / dirty ─────────────────────────────────────────────────────
@@ -401,6 +426,8 @@ function fill(s){
  let bz='';try{bz=Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){}
  const bt=TZ.find(z=>z[0]===bz);
  $('#tzhint').innerHTML=bz?`This browser is in <b>${esc(bz)}</b>`+(bt&&bt[2]!==s.loc.tz?` — pick “${esc(bt[1])}” to match it.`:'.'):'';
+ $('#acuser').textContent=s.access.user;
+ $('#acgen').textContent=s.access.generated?'PET-PC made up the current one and shows it on its System screen until you set your own. ':'';
  keyLabels(s);
  $('.mon').classList.toggle('duo',!!s.display.two_colour);
  dirty();
@@ -448,6 +475,7 @@ async function save(){
  catch(e){say('?SAVE ERROR — '+e.message,true);dirty();return}
  if(j.wifi_changed){fetch('/api/reboot',{method:'POST'});loaded=false;
   say('SAVED. RESTARTING TO JOIN THE NEW NETWORK — reconnect there.');return}
+ if(has('access.pass')){loaded=false;say('SAVED. LOG IN AGAIN WITH THE NEW PASSWORD.');setTimeout(()=>location.reload(),1500);return}
  const hostCh=has('wifi.hostname');
  const r=await fetch('/api/state',{cache:'no-store'});fill(await r.json());
  say(hostCh?'SAVED. THE NEW NAME APPLIES AFTER A RESTART (System tab).':'SAVED.');
@@ -467,6 +495,7 @@ function live(s){
   .map(([k,v])=>`<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('');
 }
 async function poll(){
+ if(updating)return;
  try{const r=await fetch('/api/state',{cache:'no-store'});live(await r.json())}
  catch(e){$('#status').textContent='?DEVICE NOT PRESENT  ERROR — is PET-PC on and on this network?'}
 }
@@ -477,13 +506,66 @@ function keyLabels(s){
   $('#kl-'+side).textContent=d(k.press)+(k.hold.type!=='same'?' / hold: '+d(k.hold):'')}
 }
 let shotTimer=null;
-function shot(){$('#shot').src='/shot.bmp?'+Date.now()}
+function shot(){if(updating)return;$('#shot').src='/shot.bmp?'+Date.now()}
 async function key(k,hold){
  $('#keyres').textContent=`${k.toUpperCase()} ${hold?'HOLD':'PRESS'}...`;
  try{const r=await (await fetch(`/api/key?key=${k}&hold=${hold?1:0}`,{method:'POST'})).json();
   $('#keyres').textContent=`${k.toUpperCase()} ${hold?'HOLD':'PRESS'}: ${r.result}`}
  catch(e){$('#keyres').textContent='?DEVICE NOT PRESENT  ERROR'}
  setTimeout(shot,300);
+}
+
+// ── firmware update ─────────────────────────────────────────────────────────
+const CHIPS={0:'ESP32',2:'ESP32-S2',5:'ESP32-C3',9:'ESP32-S3',13:'ESP32-C6'};   // image header, byte 12
+let updating=false, fw=null;   // fw: the checked file, {file, ver}
+function fwsay(t){$('#fwinfo').textContent=t}
+async function fwpick(){
+ const file=$('#fwfile').files[0];
+ fw=null;$('#fwgo').disabled=true;$('#fwbar').classList.add('hide');
+ if(!file){fwsay('No file chosen.');return}
+ let b;
+ try{b=new Uint8Array(await file.arrayBuffer())}catch(e){fwsay('?FILE READ ERROR');return}
+ if(file!==$('#fwfile').files[0])return;
+ // An ESP app image: 0xE9 first, the app descriptor's magic at byte 32. The device checks again.
+ if(b.length<36||b[0]!==0xE9){fwsay('?NOT A FIRMWARE FILE');return}
+ if(b[32]!==0x32||b[33]!==0x54||b[34]!==0xCD||b[35]!==0xAB){
+  fwsay('?WRONG FILE — this one includes the bootloader and is for USB flashing. Pick firmware.bin.');return}
+ const chip=b[12]|b[13]<<8, name=c=>CHIPS[c]||'another chip';
+ if(orig&&orig.live.chip!=null&&chip!==orig.live.chip){
+  fwsay(`?WRONG CHIP — this file is for ${name(chip)}, and this PET-PC has an ${name(orig.live.chip)}.`);return}
+ const m=/PET-PC-FW:(\d[\w.+-]*)/.exec(new TextDecoder('latin1').decode(b));
+ fw={file,ver:m&&m[1]};$('#fwgo').disabled=false;
+ fwsay(`${fw.ver?'PET-PC '+fw.ver:'NOT RECOGNISED AS PET-PC FIRMWARE (or older than 1.7.0)'} · ${Math.round(b.length/1024)} KB`+
+  (orig?` · installed now: ${orig.live.fw}`:''));
+}
+function fwsend(file){return new Promise((ok,fail)=>{
+ const x=new XMLHttpRequest();   // fetch() has no upload progress
+ x.open('POST','/api/update');x.setRequestHeader('Content-Type','application/octet-stream');
+ x.upload.onprogress=e=>{if(!e.lengthComputable)return;const p=Math.floor(e.loaded*100/e.total);
+  $('#fwbar').value=p;fwsay(p<100?`SENDING ${p}% — keep this page open.`:'CHECKING...')};
+ x.onload=()=>{let r={};try{r=JSON.parse(x.responseText)}catch(e){}
+  x.status===200&&r.ok?ok():fail(new Error(r.error||'HTTP '+x.status))};
+ x.onerror=()=>fail(new Error('connection lost. Reload the page to see which version is running'));
+ x.send(file)})}
+async function fwinstall(){
+ if(!fw||updating)return;
+ if(fields.some(isDirty)){fwsay('Save or undo your changes first: the page reloads after the update.');return}
+ if(!confirm(fw.ver?`Install PET-PC ${fw.ver} and restart?`:
+  'This file does not identify itself as PET-PC firmware. Other firmware would remove this page, and you would need a USB cable to get it back.\n\nInstall it anyway?'))return;
+ updating=true;$('#fwgo').disabled=$('#fwfile').disabled=$('#reboot').disabled=true;
+ $('#fwbar').value=0;$('#fwbar').classList.remove('hide');fwsay('SENDING...');
+ try{await fwsend(fw.file)}
+ catch(e){updating=false;$('#fwgo').disabled=$('#fwfile').disabled=$('#reboot').disabled=false;
+  $('#fwbar').classList.add('hide');fwsay('?UPDATE FAILED — '+e.message+'.');return}
+ fwsay('INSTALLED. RESTARTING...');
+ const t0=Date.now();
+ for(;;){
+  await new Promise(r=>setTimeout(r,3000));
+  // Reload once the device answers with an uptime from after the restart.
+  try{const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+   if(r.ok&&(await r.json()).live.uptime_s*1000<Date.now()-t0){updating=false;location.reload();return}}catch(e){}
+  if(Date.now()-t0>90000)fwsay('INSTALLED, but PET-PC has not come back yet. Check its screen: it may have a new address.');
+ }
 }
 
 // ── tabs & wiring ───────────────────────────────────────────────────────────
@@ -528,6 +610,7 @@ $('#keyeds').addEventListener('click',e=>{const b=e.target.closest('[data-try]')
 $('#reboot').onclick=async()=>{if(!confirm('Restart PET-PC now?'))return;
  await fetch('/api/reboot',{method:'POST'}).catch(()=>{});say('RESTARTING — this page reconnects by itself.');loaded=false;
  setTimeout(load,6000)};
+$('#fwfile').onchange=fwpick;$('#fwgo').onclick=fwinstall;
 $('#dl').onclick=()=>{if(!orig)return;const s=JSON.parse(JSON.stringify(orig));delete s.live;delete s.wx;
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s,null,2)],{type:'application/json'}));
  a.download='pet-pc-settings.json';a.click()};
@@ -537,7 +620,7 @@ $$('.key').forEach(b=>{let t=null,held=false;
   t=setTimeout(()=>{held=true;key(b.dataset.k,true)},800)});
  const up=()=>{if(t===null)return;clearTimeout(t);t=null;b.classList.remove('held');if(!held)key(b.dataset.k,false)};
  b.addEventListener('pointerup',up);b.addEventListener('pointerleave',()=>{if(t!==null){clearTimeout(t);t=null;b.classList.remove('held')}})});
-window.addEventListener('beforeunload',e=>{if(loaded&&fields.some(isDirty)){e.preventDefault();e.returnValue=''}});
+window.addEventListener('beforeunload',e=>{if(updating||loaded&&fields.some(isDirty)){e.preventDefault();e.returnValue=''}});
 window.addEventListener('hashchange',()=>showTab(location.hash.slice(1)));
 showTab(location.hash.slice(1));
 load();setInterval(poll,5000);

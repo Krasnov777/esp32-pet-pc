@@ -1,0 +1,55 @@
+# Builds the browser installer from a clean checkout, which has no secrets.h.
+# It only produces a downloadable artifact: nothing is published from here.
+name: installer
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # One job per chip: they run at the same time, and a second chip built by the
+  # same PlatformIO process does not find its freshly installed compiler.
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        env: [public, public-s3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install platformio
+      - run: test ! -e firmware/src/secrets.h
+      - run: pio run -e ${{ matrix.env }}
+        working-directory: firmware
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.env }}
+          path: firmware/.pio/build/${{ matrix.env }}/*.bin
+          include-hidden-files: true          # .pio is a hidden folder
+          if-no-files-found: error
+          retention-days: 1
+
+  installer:
+    needs: firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-public
+          path: firmware/.pio/build/public
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-public-s3
+          path: firmware/.pio/build/public-s3
+      - run: python3 installer/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pet-pc-installer
+          path: installer/site
+          if-no-files-found: error

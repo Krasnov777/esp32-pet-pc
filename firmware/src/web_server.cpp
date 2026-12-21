@@ -8,13 +8,10 @@
 #include "weather.h"
 #include "web_page.h"
 
+#include <ArduinoOTA.h>
+#include <Update.h>
 #include <WebServer.h>
 
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#error "src/secrets.h is missing: copy src/secrets.h.example to src/secrets.h and set the passwords"
-#endif
 #include <WiFi.h>
 #include <ArduinoJson.h>
 
@@ -23,6 +20,12 @@ namespace {
 
 WebServer server(80);
 uint32_t reboot_at = 0;
+
+// The update form looks for this marker in the chosen file, to show its
+// version and to warn about another project's firmware.bin. live.fw points
+// into it, so the linker keeps the whole string in the image.
+constexpr char FW_MARKER[] = "PET-PC-FW:" FW_VERSION;
+const char* const FW_VERSION_STR = FW_MARKER + sizeof("PET-PC-FW:") - 1;
 
 void send_state() {
     JsonDocument doc;
@@ -33,7 +36,8 @@ void send_state() {
     bool up = WiFi.status() == WL_CONNECTED;
     live["ip"]   = up ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
     live["rssi"] = up ? WiFi.RSSI() : 0;
-    live["fw"]   = FW_VERSION;
+    live["fw"]   = FW_VERSION_STR;
+    live["chip"] = CONFIG_IDF_FIRMWARE_CHIP_ID;      // the page checks an update file against it
     live["heap"] = ESP.getFreeHeap();
     live["mode"] = (uint8_t)ui::mode();
     // The mirror below keeps updating while the glass is dark, so say so.
@@ -89,6 +93,7 @@ void handle_settings() {
         timekeeper::begin();
         weather::refresh_now();
         ha::reconfigure();
+        ArduinoOTA.setPassword(settings::access().ota_pass);
     }
     Serial.printf("[web] settings POST %u B -> %s%s (ssid='%s')\n",
                   (unsigned)body.length(), changed ? "saved" : "no change",
@@ -143,7 +148,7 @@ void handle_shot() {
 
 }  // namespace
 
-// Every route requires HTTP Basic auth (credentials in secrets.h). The browser
+// Every route requires HTTP Basic auth (settings::access()). The browser
 // asks once, then re-sends them on the page's own fetch() calls.
 // Answer only requests addressed to this device (DNS-rebinding guard) and
 // refuse state changes started by another site (CSRF): a cached Basic-auth
@@ -168,6 +173,10 @@ bool request_allowed() {
     return true;
 }
 
+bool logged_in() {
+    return server.authenticate(settings::access().user, settings::access().web_pass);
+}
+
 template <typename F>
 std::function<void()> authed(F fn) {
     return [fn]() {
@@ -175,12 +184,111 @@ std::function<void()> authed(F fn) {
             server.send(403, "text/plain", "Forbidden");
             return;
         }
-        if (!server.authenticate(WEB_USER, WEB_PASSWORD)) {
+        if (!logged_in()) {
             server.requestAuthentication(BASIC_AUTH, "PET-PC");
             return;
         }
         fn();
     };
+}
+
+// ── Firmware upload ─────────────────────────────────────────────────────────
+// POST /api/update, the body being firmware.bin itself (not a multipart form),
+// so Content-Length is the image size. WebServer hands the body over in chunks
+// while it is still parsing the request, BEFORE the route's own handler: the
+// access checks therefore have to be repeated here, ahead of any flash write.
+enum class Upload : uint8_t { None, Writing, Done, Failed };
+Upload upload_state = Upload::None;
+String upload_error;
+
+void upload_fail(const String& why) {
+    if (Update.isRunning()) Update.abort();
+    upload_state = Upload::Failed;
+    upload_error = why;
+    Serial.printf("[update] %s\n", why.c_str());
+    ui::toast("UPDATE", "failed", 3000);
+}
+
+// An app image for this chip? Update itself only checks the first byte, which
+// firmware.factory.bin (it starts with the bootloader) has as well. Only an
+// app has the descriptor magic after the 24-byte image and 8-byte segment headers.
+bool is_app_image(const uint8_t* b, size_t n) {
+    static const uint8_t kAppDesc[] = {0x32, 0x54, 0xCD, 0xAB};
+    uint16_t chip = n >= 36 ? b[12] | (b[13] << 8) : 0xFFFF;
+    return n >= 36 && b[0] == 0xE9 && chip == CONFIG_IDF_FIRMWARE_CHIP_ID
+        && memcmp(b + 32, kAppDesc, sizeof(kAppDesc)) == 0;
+}
+
+void upload_chunk() {
+    if (!server.hasRaw()) return;        // a multipart form: handle_update() refuses it
+    HTTPRaw& raw = server.raw();
+    static uint8_t last_pct;
+
+    switch (raw.status) {
+        case RAW_START:
+            upload_state = Upload::None;
+            upload_error = "";
+            if (!request_allowed() || !logged_in()) {
+                server.client().stop();  // do not sit through the body
+                return;
+            }
+            // Same reason as ArduinoOTA.setTimeout() in main.cpp: a weak link
+            // has multi-second gaps.
+            server.client().setTimeout(15000);
+            last_pct = 255;
+            if (Update.isRunning()) Update.abort();
+            if (server.clientContentLength() <= 0) { upload_fail("the request has no file in it"); return; }
+            if (!Update.begin(server.clientContentLength())) { upload_fail(Update.errorString()); return; }
+            upload_state = Upload::Writing;
+            Serial.printf("[update] receiving %d B\n", server.clientContentLength());
+            ui::toast("UPDATE", "starting", 0);
+            break;
+
+        case RAW_WRITE: {
+            if (upload_state != Upload::Writing) return;   // refused: just drain the rest
+            if (raw.totalSize == raw.currentSize && !is_app_image(raw.buf, raw.currentSize)) {
+                upload_fail("not an app image for this board - use firmware.bin, not firmware.factory.bin");
+                return;
+            }
+            if (Update.write(raw.buf, raw.currentSize) != raw.currentSize) {
+                upload_fail(Update.errorString());
+                return;
+            }
+            uint8_t pct = (uint64_t)raw.totalSize * 100 / server.clientContentLength();
+            if (pct == last_pct) return;
+            last_pct = pct;
+            char sub[8];
+            snprintf(sub, sizeof(sub), "%u%%", pct);
+            ui::toast("UPDATE", sub, 0);
+            break;
+        }
+
+        case RAW_END:
+            if (upload_state != Upload::Writing) return;
+            // end() verifies the image's checksum and only then makes it the boot slot.
+            if (!Update.end()) { upload_fail(Update.errorString()); return; }
+            upload_state = Upload::Done;
+            break;
+
+        case RAW_ABORTED:
+            if (upload_state == Upload::Writing) upload_fail("the connection dropped");
+            break;
+    }
+}
+
+void handle_update() {
+    bool ok = upload_state == Upload::Done;
+    JsonDocument resp;
+    resp["ok"] = ok;
+    if (!ok) resp["error"] = upload_error.length() ? upload_error : String("send firmware.bin as the raw request body");
+    upload_state = Upload::None;
+    String out;
+    serializeJson(resp, out);
+    server.send(ok ? 200 : 400, "application/json", out);
+    if (!ok) return;
+    Serial.println(F("[update] done, restarting"));
+    ui::toast("UPDATE", "rebooting", 0);
+    reboot_at = millis() + 500;          // let the response flush first
 }
 
 void begin() {
@@ -199,6 +307,7 @@ void begin() {
         server.send(200, "application/json", "{\"ok\":true}");
         reboot_at = millis() + 500;      // let the response flush first
     }));
+    server.on("/api/update",   HTTP_POST, authed(handle_update), upload_chunk);
     server.on("/api/ha/test",  HTTP_POST, authed(handle_ha_test));
     server.on("/shot.bmp",     HTTP_GET,  authed(handle_shot));
     server.onNotFound([]() { server.send(404, "text/plain", "not found"); });

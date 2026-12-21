@@ -44,6 +44,7 @@ static_assert(sizeof(ORDER) / sizeof(ORDER[0]) == (size_t)Mode::COUNT, "every Mo
 
 Mode     cur_mode   = Mode::Clock;
 bool     in_boot    = true;
+bool     setup_card = false;    // in_boot, with the first-time setup card instead
 char     boot1[24]  = "";
 char     boot2[26]  = "";
 uint32_t boot_t0    = 0;
@@ -363,6 +364,22 @@ void draw_boot() {
     centred(boot2, d2 ? 52 : 56);
 }
 
+void draw_setup() {
+    U8G2& g = display::u8g2();
+    const auto& a = settings::access();
+    char buf[40];
+    g.setFont(u8g2_font_5x7_tf);
+    at(1, 7, "SETUP");
+    hline(9);
+    // Five rows, all below a two-colour panel's seam.
+    int y = DUO_SEAM + 7;
+    snprintf(buf, sizeof(buf), "1 WiFi: %s", boot1);           at(1, y, buf);
+    snprintf(buf, sizeof(buf), "2 http://%s", boot2);           at(1, y + 10, buf);
+    snprintf(buf, sizeof(buf), "3 user: %.16s", a.user);        at(1, y + 20, buf);
+    snprintf(buf, sizeof(buf), "  pass: %.16s", a.generated ? a.web_pass : "(your own)");
+    at(1, y + 30, buf);
+}
+
 // Power-on the PET way: a blank moment, the banner, the free memory counting
 // up, READY. — and then the network status as the first lines of output.
 void draw_boot_retro() {
@@ -431,6 +448,7 @@ void draw_clock() {
 
 // Big digits, 3x5 PETSCII cells each: full blocks for the strokes and the
 // half-cell triangles for the rounded corners, the way PETSCII art draws them.
+#undef BR      // the S3's Xtensa headers define it as a register number
 constexpr uint8_t o = 0, X = pet::FULL, BR = pet::TRI_BR, BL = pet::TRI_BL,
                   TR = pet::TRI_TR, TL = pet::TRI_TL;
 constexpr uint8_t DASH = 10, BLANK = 11;
@@ -670,7 +688,7 @@ void draw_info() {
 
     at(1, y, "wifi");
     if (up) snprintf(buf, sizeof(buf), "%s %ddBm", c.wifi_ssid, (int)WiFi.RSSI());
-    else    snprintf(buf, sizeof(buf), "AP mode");
+    else    snprintf(buf, sizeof(buf), "AP %s", WiFi.softAPSSID().c_str());
     at(34, y, buf);
     y += 9;
 
@@ -679,8 +697,11 @@ void draw_info() {
     at(34, y, buf);
     y += 9;
 
-    at(1, y, "heap");
-    snprintf(buf, sizeof(buf), "%u B", (unsigned)ESP.getFreeHeap());
+    // Until its owner picks a password, the made-up one has to be findable.
+    const auto& a = settings::access();
+    at(1, y, a.generated ? "pass" : "heap");
+    if (a.generated) strlcpy(buf, a.web_pass, sizeof(buf));
+    else             snprintf(buf, sizeof(buf), "%u B", (unsigned)ESP.getFreeHeap());
     at(34, y, buf);
     y += 9;
 
@@ -733,12 +754,18 @@ void boot_status(const char* line1, const char* line2) {
     tick(true);
 }
 
+void show_setup(const char* ssid) {
+    boot_status(ssid, WiFi.softAPIP().toString().c_str());
+    setup_card = true;
+}
+
 void set_mode(Mode m) {
     if (m >= Mode::COUNT) m = Mode::Clock;
     if (settings::retro().fx && (in_boot || m != cur_mode))
         fx::start(in_boot ? fx::Kind::Roll : fx::Kind::Wipe);
 
     in_boot   = false;
+    setup_card = false;
     cur_mode  = m;
     last_wake = millis();
     clear_toast();
@@ -918,11 +945,16 @@ void tick(bool force) {
         }
     }
 
-    if (lit) display::set_contrast(blanking ? WAKE_CONTRAST : scheduled_contrast());
+    if (lit) {
+        const auto& p = settings::panel();
+        display::set_drive(p.low_glow, p.high_refresh);
+        display::set_contrast(blanking ? WAKE_CONTRAST : scheduled_contrast());
+    }
 
     U8G2& g = display::u8g2();
     g.clearBuffer();
     if (toast_on)                    draw_toast();
+    else if (setup_card)             draw_setup();
     else if (in_boot)                r.boot ? draw_boot_retro() : draw_boot();
     else if (tape_overlay || saver_on) con.draw(term_x(), term_y(), cursor_visible(now));
     else switch (cur_mode) {
@@ -941,7 +973,7 @@ void tick(bool force) {
     // and the fresh frame goes out before the glass lights up, so waking does
     // not flash whatever was left in GDDRAM ten minutes ago.
     if (lit) {
-        g.sendBuffer();
+        if (display::present()) g.sendBuffer();
         display::set_power(true);
     } else {
         display::set_power(false);

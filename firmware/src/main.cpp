@@ -8,6 +8,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
+#include <esp_mac.h>
 #include <esp_system.h>
 
 #include "buttons.h"
@@ -19,12 +20,6 @@
 #include "ui.h"
 #include "weather.h"
 #include "web_server.h"
-
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#error "src/secrets.h is missing: copy src/secrets.h.example to src/secrets.h and set the passwords"
-#endif
 
 namespace {
 
@@ -38,7 +33,9 @@ uint32_t ap_since    = 0;
 
 String ap_ssid() {
     uint8_t mac[6];
-    WiFi.macAddress(mac);
+    // From the eFuse: WiFi.macAddress() is all zeros until the station has been
+    // started, which never happens on a new board with no network configured.
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
     char buf[26];
     snprintf(buf, sizeof(buf), "PET-PC-%02X%02X", mac[4], mac[5]);
     return String(buf);
@@ -92,7 +89,7 @@ void start_ap() {
 
 void setup_ota() {
     ArduinoOTA.setHostname(settings::state().hostname);
-    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.setPassword(settings::access().ota_pass);
     // The core waits only 1 s for each chunk, then gives up after three
     // nudges — and espota on the host then hangs forever. In the PET case the
     // link sits around -80 dBm, where multi-second TCP retransmit gaps are
@@ -199,6 +196,9 @@ void setup() {
     Serial.printf("\n[boot] pet-pc " FW_VERSION " — reset: %s\n", reset_reason());
 
     settings::begin();
+    // For boards without a panel. Whoever has the USB cable can read the flash anyway.
+    if (settings::access().generated)
+        Serial.printf("[web] login: %s / %s\n", settings::access().user, settings::access().web_pass);
     display::begin();
     ui::begin();
     buttons::begin();
@@ -223,7 +223,9 @@ void setup() {
     uint32_t t0 = millis();
     while (millis() - t0 < 1500) { ui::tick(); web::tick(); delay(10); }
 
-    ui::set_mode((ui::Mode)settings::state().start_mode);
+    // Nothing configured yet: keep the instructions up until a key is pressed.
+    if (!settings::state().wifi_ssid[0]) ui::show_setup(ap_ssid().c_str());
+    else ui::set_mode((ui::Mode)settings::state().start_mode);
 }
 
 void loop() {

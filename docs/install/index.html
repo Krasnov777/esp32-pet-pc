@@ -23,6 +23,9 @@ ol,ul{padding-left:1.4em} li{margin:6px 0}
 <h1>*** PET-PC ***</h1>
 <p>Install the firmware on your ESP32-C6 or ESP32-S3 from this page. The chip is detected for you. Version <b id="ver">...</b></p>
 
+<p class="warn"><b>ESP32-S3 support is experimental.</b> It has not been tested on a real board yet. The ESP32-C6 is the
+recommended choice.</p>
+
 <div class="box">
  <esp-web-install-button manifest="manifest.json">
   <button slot="activate">Install PET-PC</button>
@@ -72,7 +75,7 @@ fetch('manifest.json',{cache:'no-store'}).then(r=>r.json()).then(m=>{
  document.getElementById('ver').textContent=m.version;
  for(const b of m.builds){   // the app is the part at 0x10000
   const p=b.parts.find(p=>p.offset===0x10000).path, a=document.createElement('a'), li=document.createElement('li');
-  a.href=p;a.download='';a.textContent=p.split('/').pop();li.append(b.chipFamily+': ',a);document.getElementById('files').append(li)}
+  a.href=p;a.download='';a.textContent=p.split('/').pop();li.append(b.chipFamily+(b.chipFamily==='ESP32-S3'?' (experimental): ':': '),a);document.getElementById('files').append(li)}
 })
  .catch(()=>document.getElementById('ver').textContent='unknown');
 </script>

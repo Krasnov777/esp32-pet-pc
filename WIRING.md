@@ -66,6 +66,28 @@ SCL. If yours differs, cross the wires to match, or swap `I2C_SCL`/`I2C_SDA` in
 
 ---
 
+## ESP32-S3-Zero
+
+The S3-Zero has the same outline and the same power pins as the C6-Zero, and the
+firmware puts each signal on the **same header position**. A harness made for one
+fits the other; only the GPIO numbers differ:
+
+| Signal | Header | C6-Zero | S3-Zero |
+|--------|--------|---------|---------|
+| I²C SCL    | left, pin 4  | GP0  | GP1  |
+| I²C SDA    | left, pin 5  | GP1  | GP2  |
+| Left key   | right, pin 5 | GP18 | GP11 |
+| Centre key | right, pin 6 | GP19 | GP10 |
+| Right key  | right, pin 7 | GP20 | GP9  |
+
+Check the numbers on the silkscreen before soldering. On any other S3 board, such
+as the ESP32-S3-DevKitC-1, wire by GPIO number and use its native **USB** port.
+Boards with octal flash (module names with `R8V` or `R16V`) are not supported.
+The S3's pins are not 5 V tolerant either. S3 support has not been tried on
+real hardware yet.
+
+---
+
 ## The one-GND problem
 
 The C6-Zero breaks out **only one GND pin**, and four things need ground (the
@@ -137,6 +159,10 @@ legs. It has **no polarity**, and with only three keys there is no matrix, so
   on the top 16 rows and a visible gap before the blue part. They need no code
   change. Turn on **Two-colour panel** under Display on the web page so that
   nothing is drawn across the gap.
+- **Too bright, even at a low brightness setting?** Panels differ a lot. Turn
+  on **Low-glow drive** under Display → Panel, then set the brightness again:
+  every value gets darker. If the picture shows streaks, uneven rows or
+  flicker with it on, that panel does not take it; turn it off.
 
 ---
 

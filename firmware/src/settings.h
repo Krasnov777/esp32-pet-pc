@@ -79,6 +79,12 @@ struct Panel {
     // visible seam between them. The screens then keep every element on one
     // side of the seam (ui.cpp, DUO_SEAM).
     bool two_colour;
+    // Drive beyond the contrast register (display.cpp, set_drive): a lower
+    // pre-charge and VCOMH level for a much darker bottom end, which not
+    // every panel takes cleanly; and the oscillator at maximum for a faster
+    // scan (~90 Hz → ~130 Hz).
+    bool low_glow;
+    bool high_refresh;
 };
 
 // Home Assistant: where it is, how to get in, and which entities the HOME
@@ -136,6 +142,19 @@ struct Keys {
     KeyAction act[KEY_ACTIONS];
 };
 
+// Who may use the web page, /api/* and OTA. A blob of its own (NVS key
+// `access`). Seeded from secrets.h if the build has one; otherwise the board
+// makes up a random password on first boot, and `generated` stays set until
+// someone picks their own. While it is set the password is shown on the OLED:
+// whoever can read the panel is holding the device.
+struct Access {
+    char user[33];
+    char web_pass[65];
+    char ota_pass[65];
+    bool generated;
+};
+constexpr uint8_t MIN_PASSWORD = 8;
+
 // Lifecycle
 void begin();                 // load from NVS, or seed defaults on first boot
 void save();                  // CRC + write (only if bytes changed)
@@ -147,17 +166,20 @@ Retro&  retro();
 Panel&  panel();
 Ha&     ha();
 Keys&   keys();
+const Access& access();
 
 // Apply a JSON patch. Returns true if anything actually changed.
 // Keys: wifi.{ssid,pass,hostname}, loc.{lat,lon,tz,ntp}, clock_24h,
 //       weather.{host,minutes},
 //       display.{contrast_day,contrast_night,night_from,night_to,
-//                burn_in_shift,start_mode,two_colour},
+//                burn_in_shift,start_mode,two_colour,
+//                low_glow,high_refresh},
 //       retro.{screens,saver_min,fx,tape,boot},
 //       ha.{url,token,entities[i].{id,label,type},poll_s}   (type: "value"|"switch"),
 //       keys.{left,right}.{press,hold}.{type,label,url,method,screen,entity,service}
 //         type:   none|http|screen|next|prev|weather|ha_toggle|ha_service|same
 //         method: POST|GET
+//       access.pass   (8..64 characters; sets the web and the OTA password)
 // Blank wifi.hostname, loc.tz, loc.ntp and weather.host are ignored: they are
 // required, and a blank one only ever comes from a form that failed to load.
 // An empty ha.token means "leave it alone". A new ha.url without a new token
@@ -165,7 +187,8 @@ Keys&   keys();
 // entered for.
 bool apply_json(JsonVariantConst patch);
 
-// Serialize into `out`. The WiFi password and the HA token are replaced by
+// Serialize into `out`. The access password is never included. The WiFi
+// password and the HA token are replaced by
 // `pass_set` / `token_set` flags unless include_secrets is set.
 void to_json(JsonObject out, bool include_secrets = false);
 

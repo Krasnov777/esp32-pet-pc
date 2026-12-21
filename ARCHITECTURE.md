@@ -26,7 +26,7 @@ loop()
  └─ delay(2)             yield to the SDK
 ```
 
-On the ESP32-C6 this is the Arduino `loop` task; WiFi, lwIP and mDNS run in
+On the ESP32 this is the Arduino `loop` task; WiFi, lwIP and mDNS run in
 their own FreeRTOS tasks, so a blocking call no longer starves the radio the
 way it did on the ESP8266. The cooperative shape is kept anyway: a stalled
 `loop()` still means stalled buttons, a frozen screen and an unserved web UI.
@@ -42,6 +42,7 @@ that is small, bounded and either rare or made visible — no async client.
 | `ha::toggle()` — `homeassistant/toggle` POST | button handler (HOME, centre hold) | 1.5 s connect + 3 s | the row shows `...` first |
 | `ha::tick()` → one `GET /api/states/<id>` | loop, one entity per step | 1.5 s connect + 3 s; tens of ms on the LAN | skipped while anything animates; 60 s back-off when HA is unreachable or rejects the token |
 | `weather::fetch_now()` — Open-Meteo GET | loop, every `weather_min` minutes | 8 s timeout | with the tape on, runs at the `LOADING` step, already on the glass |
+| `upload_chunk()` — a firmware upload | `/api/update` | the whole upload (minutes on weak WiFi); 15 s without data aborts it | progress toast on the glass; the page stops polling |
 | `ha::test()` — `GET /api/` | `/api/ha/test` | as `ha::toggle()` | the page waits for the answer |
 
 A key action is the model: whatever it drives should react *now*, an async
@@ -67,7 +68,7 @@ fetch is too: the `LOADING` line is on the glass before the GET starts (see
 |--------|------|-----------|
 | `board_config.h` | Every GPIO number in the project | — |
 | `settings` | `Config`, `Retro`, `Panel`, `Ha` and `Keys` structs, their NVS blobs and migrations, JSON patch/serialise | ArduinoJson, Preferences |
-| `display` | `Wire` bring-up, the U8g2 object, contrast, panel power, BMP capture | board_config |
+| `display` | `Wire` bring-up, the U8g2 object, contrast, drive registers (pre-charge, VCOMH, oscillator), panel power, BMP capture | board_config |
 | `icons` | Weather + WiFi glyphs drawn from primitives | display, weather |
 | `pet` | The 8x8 text face, PETSCII graphics cells (blocks, triangles, maze diagonals) | display |
 | `term` | 16x8 character `Screen` (wrap, scroll) and the `Script` player that types into it | display, pet |
@@ -108,7 +109,7 @@ typing or playing, a CRT effect is running, the screensaver is on, or the
 retro boot banner is up. At that rate the transfer takes most of each frame,
 which is why still screens stay at 5 fps.
 
-Three things are applied globally, in `ui::tick()`, before the screen function
+Four things are applied globally, in `ui::tick()`, before the screen function
 runs:
 
 - **Burn-in shift.** Every two minutes the whole frame moves by `ox` ∈ 0..2 and
@@ -124,6 +125,12 @@ runs:
   While blanked the buffer is still redrawn (so `/shot.bmp` keeps mirroring the
   frame) but never transferred, and the transfer precedes the power-on so
   waking cannot flash stale GDDRAM.
+- **Panel drive.** `display::set_drive()` writes the registers U8g2's init
+  leaves at full strength: pre-charge `0xD9` (0xF1, or 0x22 with low glow),
+  VCOMH `0xDB` (0x40, or 0x00 with low glow) and the oscillator `0xD5` (0x80,
+  or 0xF0 with high refresh, ~90 → ~130 Hz scan). Contrast alone only scales
+  the segment current, so without low glow even contrast 0 is fairly bright.
+  Like the contrast it is cached, so the call costs nothing on most frames.
 - **Toast precedence.** A toast is a full screen, not an overlay, and outranks
   the boot screen, the tape sequence, the screensaver and the current mode.
   It also cancels any running effect: key feedback is never animated in.
@@ -164,6 +171,11 @@ second `Screen` of its own, rebuilt every frame.
    `at/centred/right/hline` (or `pet::text` / `pet::glyph` at `ox`, `oy`) so it
    inherits the burn-in shift.
 5. Add a `case` to the switch at the bottom of `ui::tick()`.
+6. Check it with **Two-colour panel** on. On those panels rows 0–15 are yellow
+   and there is a strip of bare glass before row 16 (`DUO_SEAM`), so nothing
+   may span rows 15 and 16 — with `oy` = 1 as well. Where the normal layout
+   crosses the seam, branch on `duo()` the way the existing screens do. A
+   screen drawn as 8-row `pet::text` at `term_y()` already fits.
 
 A `settings::retro().screens` stored before your change has the new bit
 clear. Bump `RETRO_VERSION` and, in `settings::begin()`, load the previous
@@ -197,7 +209,8 @@ and leaves the existing one alone.
 | `petpc/retro` | `Retro`  | `PETR` | 2 | v1 (1.1.0) → v2 (1.2.0): same layout, HOME bit set in `screens` |
 | `petpc/ha`    | `Ha`     | `PETH` | 2 | v1 (1.2.0) → v2 (1.2.1): `type[]` appended, filled from each entity's domain |
 | `petpc/keys`  | `Keys`   | `PETK` | 1 | new in 1.3.0: seeded from `Config`'s old desk presets (press = POST to them), or previous/next screen on a fresh device |
-| `petpc/panel` | `Panel`  | `PETD` | 1 | new in 1.4.0: `two_colour` off |
+| `petpc/panel` | `Panel`  | `PETD` | 2 | new in 1.4.0 (v1): `two_colour` off; v1 → v2 (1.5.0): `low_glow`, `high_refresh` appended, off |
+| `petpc/access` | `Access` | `PETA` | 1 | new in 1.8.0: web and OTA login, seeded from `secrets.h` or a random password |
 
 `Config` still carries the 1.x desk presets (`desk_url`, `desk_label`), only
 to seed `keys` once — removing them would change `Config`'s size and reset it.
@@ -261,6 +274,13 @@ OTA uses `ArduinoOTA` with its per-chunk timeout raised from the core's 1 s
 to 10 s (`setTimeout(10000)`). With the 1 s default, the board gave up after
 three nudges whenever TCP paused to retransmit — routine at the −80 dBm the
 board sees inside the case — and espota on the host then hung forever at 0 %.
+
+The web page's update (`/api/update`) writes the same spare slot through
+`Update`. `WebServer` delivers the body before it calls the route's handler, so
+`authed()` alone would check the login only after the flash was written;
+`upload_chunk()` repeats the checks at the start of the body. It also looks for
+the app descriptor, because `firmware.factory.bin` starts with a bootloader
+that passes `Update`'s own first-byte check.
 
 The watchdog in `loop()` exists because `WiFi.setAutoReconnect(true)` is not
 always enough: an association can drop and stay down silently. If the status has

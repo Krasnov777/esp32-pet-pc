@@ -93,6 +93,7 @@ footer a{margin:0 8px}
  <p class="sub">A clock, the weather, your Home Assistant lights — and two keys that do whatever you tell them to.
   It boots into BASIC, loads the weather from tape, and fills the screen with <code>10 PRINT</code> when you leave it alone.</p>
  <div class="btns">
+  <a class="btn" href="install/">Install from your browser</a>
   <a class="btn" href="https://github.com/Krasnov777/esp32-pet-pc">Source on GitHub</a>
   <a class="btn" href="#start">Quick start</a>
   <a class="btn models-link" href="https://www.printables.com/model/1864857-pet-pc-retro-pet-style-desk-terminal" target="_blank" rel="noopener">3D models on Printables</a>
@@ -152,14 +153,14 @@ footer a{margin:0 8px}
 <div class="card">
 <table>
  <tr><th>Part</th><th>Notes</th></tr>
- <tr><td>Waveshare ESP32-C6-Zero</td><td>ESP32-C6, 4 MB flash, native USB-C for flashing and serial</td></tr>
+ <tr><td>Waveshare ESP32-C6-Zero</td><td>ESP32-C6, 4 MB flash, native USB-C for flashing and serial. The ESP32-S3-Zero fits the same wiring, but its support is experimental</td></tr>
  <tr><td>SSD1306 128×64 I²C OLED (0.96″)</td><td>the common 4-pin module, address 0x3C, powered from 3.3 V</td></tr>
  <tr><td>3 × MX-style key switches</td><td>clicky or tactile — the switch is the only click there is</td></tr>
  <tr><td>A PET-style case</td><td>3D-printable — <a href="https://www.printables.com/model/1864857-pet-pc-retro-pet-style-desk-terminal" target="_blank" rel="noopener">on Printables</a> — or any box with three 14 × 14 mm cutouts</td></tr>
 </table>
 </div>
 <p class="lead" style="margin-top:14px">No resistors, diodes or matrix: each key goes from a GPIO to ground, and the OLED sits on four consecutive header pins —
- one straight ribbon. OLED on GP0/GP1, keys on GP18/GP19/GP20. Full pin map and assembly notes in
+ one straight ribbon. OLED on GP0/GP1, keys on GP18/GP19/GP20 (C6-Zero). Full pin map and assembly notes in
  <a href="https://github.com/Krasnov777/esp32-pet-pc/blob/main/WIRING.md">WIRING.md</a>.</p>
 </div>
 <figure><img src="images/render_exploded.jpg" alt="Exploded view: base with three Cherry MX switches, the ESP32-C6-Zero and its holder with one M2 screw, the main frame, keycaps, the monitor with its display and screen frame" loading="lazy">
@@ -176,16 +177,18 @@ footer a{margin:0 8px}
 </div>
 
 <h2 id="start">Quick start</h2>
-<p class="lead">You need <a href="https://platformio.org/install/cli">PlatformIO</a> Core 6.2 or newer and a USB-C data cable.</p>
-<pre><code>git clone https://github.com/Krasnov777/esp32-pet-pc.git
-cd esp32-pet-pc/firmware
-pio run -t upload        # builds and flashes over USB-C</code></pre>
+<p class="lead">Connect the board over USB-C, open the <a href="install/">browser installer</a> in Chrome or Edge on a computer, and press
+ <b>Install PET-PC</b>. Then:</p>
 <ol>
- <li>On first boot PET-PC opens a hotspot, <b>PET-PC-XXXX</b>. Join it and browse to <b>http://192.168.4.1/</b>.</li>
+ <li>On first boot PET-PC opens a hotspot, <b>PET-PC-XXXX</b>. Join it, browse to <b>http://192.168.4.1/</b> and log in with the password on its screen.</li>
  <li><b>Network</b> tab: your WiFi (2.4 GHz). Save — PET-PC restarts and joins it.</li>
  <li>Browse to <b>http://pet-pc.local/</b>: pick your time zone and location, set the keys. Done.</li>
 </ol>
-<p class="lead">Later updates go over WiFi: <code>pio run -e ota -t upload --upload-port &lt;device-ip&gt;</code>. Settings survive every update.</p>
+<p class="lead">Later updates go over WiFi, from the <b>System</b> tab of that page. Settings survive every update.</p>
+<p class="lead">Prefer to build it yourself? You need <a href="https://platformio.org/install/cli">PlatformIO</a> Core 6.2 or newer.</p>
+<pre><code>git clone https://github.com/Krasnov777/esp32-pet-pc.git
+cd esp32-pet-pc/firmware
+pio run -t upload        # builds and flashes over USB-C</code></pre>
 
 <h2 id="ha">Home Assistant</h2>
 <p class="lead">In HA, create a long-lived access token (profile → Security). On PET-PC's page, enter the HA URL, the token and up to six

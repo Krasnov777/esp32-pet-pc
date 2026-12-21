@@ -1,9 +1,12 @@
 #include "settings.h"
 
 #include <Preferences.h>
+#include <bootloader_random.h>
+#include <esp_random.h>
 #include <string.h>
 
-#if __has_include("secrets.h")
+// The public build never looks at secrets.h, so it cannot leak it.
+#if !defined(PETPC_PUBLIC) && __has_include("secrets.h")
 #include "secrets.h"
 #endif
 #ifndef WIFI_SSID
@@ -11,6 +14,15 @@
 #endif
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD ""
+#endif
+#ifndef WEB_USER
+#define WEB_USER "admin"
+#endif
+#ifndef WEB_PASSWORD
+#define WEB_PASSWORD ""          // "" = make one up on first boot
+#endif
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD WEB_PASSWORD
 #endif
 
 namespace settings {
@@ -28,7 +40,10 @@ constexpr uint8_t  HOME_SCREEN_BIT = 1 << 6;     // ui::Mode::Home
 constexpr uint32_t KEYS_MAGIC    = 0x5045544B;   // 'PETK'
 constexpr uint8_t  KEYS_VERSION  = 1;
 constexpr uint32_t PANEL_MAGIC   = 0x50455444;   // 'PETD'
-constexpr uint8_t  PANEL_VERSION = 1;
+constexpr uint8_t  PANEL_VERSION = 2;            // 2: low_glow, high_refresh appended
+
+constexpr uint32_t ACCESS_MAGIC   = 0x50455441;  // 'PETA'
+constexpr uint8_t  ACCESS_VERSION = 1;
 
 // Same layout the single Config blob has always had, so existing images load.
 template <typename T>
@@ -45,6 +60,7 @@ Stored<Retro>  retro_blob;
 Stored<Ha>     ha_blob;
 Stored<Keys>   keys_blob;
 Stored<Panel>  panel_blob;
+Stored<Access> access_blob;
 
 // The v1 HA layout — Ha without `type`. Only here to carry a v1 image (and
 // the token in it) over to v2 instead of resetting it.
@@ -56,6 +72,11 @@ struct HaV1 {
     uint16_t poll_s;
 };
 
+// The v1 panel layout — only `two_colour`. Carried over to v2 the same way.
+struct PanelV1 {
+    bool two_colour;
+};
+
 // NVS namespace/keys. NVS is the ESP32's wear-levelled key-value store in its
 // own flash partition, so it survives OTA updates and needs no sector maths.
 constexpr const char* NVS_NS        = "petpc";
@@ -64,6 +85,7 @@ constexpr const char* NVS_RETRO_KEY = "retro";
 constexpr const char* NVS_HA_KEY    = "ha";
 constexpr const char* NVS_KEYS_KEY  = "keys";
 constexpr const char* NVS_PANEL_KEY = "panel";
+constexpr const char* NVS_ACCESS_KEY = "access";
 
 // JSON names for KeyActionType, in enum order.
 const char* const KEY_TYPE_NAMES[KA_COUNT] = {
@@ -148,6 +170,33 @@ void seed_retro(Retro& r) {
     r.fx        = true;
     r.tape      = true;
     r.boot      = true;
+}
+
+// 10 characters out of 31 is ~49 bits. No 0/o, 1/l/i: it is read off a small OLED.
+void generate_password(char* out, size_t cap) {
+    static const char SET[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    constexpr size_t LEN = 10;
+    // The radio, which normally feeds the hardware RNG, is still off here.
+    bootloader_random_enable();
+    size_t i = 0;
+    while (i < LEN && i < cap - 1) {
+        uint8_t r = esp_random() & 31;
+        if (r < sizeof(SET) - 1) out[i++] = SET[r];
+    }
+    bootloader_random_disable();
+    out[i] = '\0';
+}
+
+void seed_access(Access& a) {
+    a = Access{};
+    strlcpy(a.user, WEB_USER, sizeof(a.user));
+    strlcpy(a.web_pass, WEB_PASSWORD, sizeof(a.web_pass));
+    strlcpy(a.ota_pass, OTA_PASSWORD, sizeof(a.ota_pass));
+    if (!a.web_pass[0]) {
+        generate_password(a.web_pass, sizeof(a.web_pass));
+        a.generated = true;
+    }
+    if (!a.ota_pass[0]) strlcpy(a.ota_pass, a.web_pass, sizeof(a.ota_pass));
 }
 
 void clamp(Config& c) {
@@ -326,8 +375,20 @@ void begin() {
         seed_keys(keys_blob.cfg, blob.cfg);
     }
     if (!load(NVS_PANEL_KEY, PANEL_MAGIC, PANEL_VERSION, panel_blob)) {
-        Serial.println(F("[settings] no panel image — single-colour panel"));
         memset(&panel_blob, 0, sizeof(panel_blob));
+        static Stored<PanelV1> v1;
+        if (load(NVS_PANEL_KEY, PANEL_MAGIC, 1, v1)) {
+            Serial.println(F("[settings] panel image v1 — standard drive"));
+            panel_blob.cfg.two_colour = v1.cfg.two_colour;
+        } else {
+            Serial.println(F("[settings] no panel image — single-colour panel"));
+        }
+    }
+    if (!load(NVS_ACCESS_KEY, ACCESS_MAGIC, ACCESS_VERSION, access_blob)) {
+        memset(&access_blob, 0, sizeof(access_blob));
+        seed_access(access_blob.cfg);
+        Serial.printf("[settings] no access image — %s\n",
+                      access_blob.cfg.generated ? "made up a password" : "password from secrets.h");
     }
     save();     // clamps, and writes only a blob that was just seeded
 }
@@ -342,6 +403,7 @@ void save() {
     store(NVS_HA_KEY, HA_MAGIC, HA_VERSION, ha_blob);
     store(NVS_KEYS_KEY, KEYS_MAGIC, KEYS_VERSION, keys_blob);
     store(NVS_PANEL_KEY, PANEL_MAGIC, PANEL_VERSION, panel_blob);
+    store(NVS_ACCESS_KEY, ACCESS_MAGIC, ACCESS_VERSION, access_blob);
 }
 
 void reset_to_defaults() {
@@ -358,6 +420,7 @@ Retro&  retro() { return retro_blob.cfg; }
 Panel&  panel() { return panel_blob.cfg; }
 Ha&     ha()    { return ha_blob.cfg; }
 Keys&   keys()  { return keys_blob.cfg; }
+const Access& access() { return access_blob.cfg; }
 
 bool apply_json(JsonVariantConst p) {
     Config& c = blob.cfg;
@@ -396,7 +459,9 @@ bool apply_json(JsonVariantConst p) {
         ch |= copy_num(c.night_to,       d["night_to"]);
         ch |= copy_num(c.burn_in_shift,  d["burn_in_shift"]);
         ch |= copy_num(c.start_mode,     d["start_mode"]);
-        ch |= copy_num(panel_blob.cfg.two_colour, d["two_colour"]);
+        ch |= copy_num(panel_blob.cfg.two_colour,   d["two_colour"]);
+        ch |= copy_num(panel_blob.cfg.low_glow,     d["low_glow"]);
+        ch |= copy_num(panel_blob.cfg.high_refresh, d["high_refresh"]);
     }
 
     Retro& r = retro_blob.cfg;
@@ -477,6 +542,19 @@ bool apply_json(JsonVariantConst p) {
         }
     }
 
+    if (p["access"]["pass"].is<const char*>()) {
+        const char* np = p["access"]["pass"].as<const char*>();
+        Access& a = access_blob.cfg;
+        size_t n = strlen(np);
+        if (n >= MIN_PASSWORD && n < sizeof(a.web_pass)
+            && (strcmp(np, a.web_pass) != 0 || strcmp(np, a.ota_pass) != 0)) {
+            strlcpy(a.web_pass, np, sizeof(a.web_pass));
+            strlcpy(a.ota_pass, np, sizeof(a.ota_pass));
+            a.generated = false;
+            ch = true;
+        }
+    }
+
     if (ch) {
         clamp(c);
         clamp(r);
@@ -488,6 +566,10 @@ bool apply_json(JsonVariantConst p) {
 
 void to_json(JsonObject out, bool include_secrets) {
     const Config& c = blob.cfg;
+
+    JsonObject ac = out["access"].to<JsonObject>();
+    ac["user"]      = access_blob.cfg.user;
+    ac["generated"] = access_blob.cfg.generated;
 
     JsonObject w = out["wifi"].to<JsonObject>();
     w["ssid"]     = c.wifi_ssid;
@@ -514,6 +596,8 @@ void to_json(JsonObject out, bool include_secrets) {
     d["burn_in_shift"]  = c.burn_in_shift;
     d["start_mode"]     = c.start_mode;
     d["two_colour"]     = panel_blob.cfg.two_colour;
+    d["low_glow"]       = panel_blob.cfg.low_glow;
+    d["high_refresh"]   = panel_blob.cfg.high_refresh;
 
     const Retro& r = retro_blob.cfg;
     JsonObject rv = out["retro"].to<JsonObject>();

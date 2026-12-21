@@ -1,4 +1,5 @@
 .pio/
+installer/site/
 .vscode/
 .DS_Store
 .claude/

@@ -55,6 +55,10 @@ void clear_toast();
 // Boot/network screen — shown until set_mode() is called.
 void boot_status(const char* line1, const char* line2);
 
+// First-time setup card: which hotspot to join, the address and the login.
+// Stays up until a key changes the screen.
+void show_setup(const char* ssid);
+
 // Tape-loading sequence. The main loop calls tape_start() instead of
 // weather::fetch_now() when tape_wanted(); the sequence does the fetch itself
 // at its LOADING step and reports the result as program output.

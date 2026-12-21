@@ -5,6 +5,64 @@ running one is on the System screen and in `/api/state` (`live.fw`).
 Settings live in NVS and survive every update below — each entry says when
 a settings blob was migrated.
 
+## 1.9.0
+
+- **ESP32-S3 support** (`pet-pc-s3`, `public-s3`), for the Waveshare
+  ESP32-S3-Zero: same header positions as the C6-Zero, see WIRING.md. Built
+  and checked, but not yet run on real hardware: experimental.
+- The browser installer carries both chips and picks the right one by itself.
+  It also links the update file for each chip.
+- The Firmware update page names the chip when a file is for the wrong one. The
+  device already refused it. New in `/api/state`: `live.chip`.
+- The ESP32 platform is pinned to 55.03.312 (Arduino core 3.3.12) instead of
+  following pioarduino's `stable` link, which has moved to core 4.
+- No settings migration.
+
+## 1.8.0
+
+- **Browser installer** (`installer/`): a page that flashes a factory-fresh
+  ESP32-C6 over USB from Chrome or Edge, and a GitHub Action that builds it.
+- **Every board has its own password.** Without a `secrets.h`, a board makes up
+  a random one on first boot and shows it on the setup card, the System screen
+  and the serial console until you set your own (Network tab). It covers the
+  web page and OTA.
+- `secrets.h` is optional again and only seeds the first boot. A board updated
+  with a build that has one keeps those passwords; updated with the public
+  build, it makes up a new one.
+- **Setup card**: with no WiFi configured, the OLED keeps showing the hotspot,
+  address and login instead of moving on to the start screen.
+- A board without an OLED no longer floods the log with I2C errors. A panel
+  connected later is picked up after a restart.
+- The hotspot of a never-configured board is named after its MAC; it was always
+  `PET-PC-0000`.
+- Settings: new blob `petpc/access` v1. The others are unchanged.
+
+## 1.7.0
+
+- **Firmware update from the browser** (System tab): pick `firmware.bin`,
+  watch the progress, and the page reloads on the new version. The page shows
+  the file's version first and warns if it is not PET-PC firmware;
+  `firmware.factory.bin` is refused by both the page and the device.
+- New route `POST /api/update` (the raw image as the body), behind the same
+  login and Host/Origin checks as the rest. They run before the first flash write.
+- To get this version onto a device, use USB or `pio run -e ota` once more.
+  No settings migration.
+
+## 1.6.0
+
+- **Low-glow drive** (Display → Panel). U8g2 starts the SSD1306 with its
+  pre-charge period and VCOMH level near the top, so even brightness 0 is
+  fairly bright. With the option on they drop to 0x22 / 0x00, and the whole
+  brightness range gets darker, the bottom end most. Opt-in, because some
+  panels do not take VCOMH 0 cleanly.
+- **High refresh rate** (Display → Panel): the panel oscillator at its
+  maximum, which scans at about 130 Hz instead of about 90 Hz. Less flicker in
+  peripheral vision and on camera; the brightness is unchanged.
+- Both apply as soon as they are saved, so they can be tuned while looking
+  at the panel.
+- Settings: `petpc/panel` v1 → v2, `low_glow` and `high_refresh` appended
+  (off); `two_colour` is carried over.
+
 ## 1.5.1
 
 - **Host/Origin guard:** every route answers 403 unless `Host` is the
